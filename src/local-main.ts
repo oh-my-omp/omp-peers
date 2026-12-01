@@ -68,10 +68,16 @@ function ircContent(message: string, from: Sender): string {
 		escapeHarnessTags(message),
 		"",
 		from.kind === "sub"
-			? "It came through omp-peers. It is one-way: a subagent has no peer:// address, so nothing you write reaches it."
-			: `It came through omp-peers; \`agent://\` and \`wait\` cannot reach the sender. If a response is expected, reply via \`write\` (\`path: "peer://${from.address}"\`, \`content: "…"\`); may finish current step first. No one replies on your behalf, and the sender's reply wakes you when it arrives.`,
+			? `It came through omp-peers. A subagent has no peer:// address: when both omp processes are interactive and have task.crossInstance on, \`write\` (\`path: "agent://${from.pid}/${from.agentId}"\`) reaches it; otherwise nothing you write reaches it.`
+			: `It came through omp-peers; \`wait\` cannot reach the sender, and ${meshRoute(from)} If a response is expected, reply via \`write\` (\`path: "peer://${from.address}"\`, \`content: "…"\`); may finish current step first. No one replies on your behalf, and the sender's reply wakes you when it arrives.`,
 		"</irc>",
 	].join("\n");
+}
+
+function meshRoute(from: Sender & { kind: "main" }): string {
+	return from.address === String(from.pid)
+		? `\`agent://${from.pid}\` reaches it only when both omp processes are interactive and have task.crossInstance on.`
+		: `\`agent://${from.pid}\` does not address it, because its omp process hosts several main sessions.`;
 }
 
 function senderLabel(from: Sender): string {

@@ -117,11 +117,12 @@ describe("deliver keeps the full message in content and its folded form in detai
 		expect(sent.details.message).toBe(message.replace(/\s+/g, " ").trim());
 	});
 
-	test("a main sender gets a peer:// reply instruction, a subagent sender a one-way notice", () => {
+	test("a main sender gets a peer:// reply path and its agent://<pid>, a subagent sender only its agent://<pid>/<id>", () => {
 		const fromMain = deliver("hi", { ...FROM, address: "7/sender" });
 		expect(fromMain.content).toContain('path: "peer://7/sender"');
+		expect(fromMain.content).toContain("`agent://7`");
 		const fromSub = deliver("hi", { kind: "sub", agentId: "Scout", pid: 7, sessionId: "child", cwd: "/work" });
-		expect(fromSub.content).toContain("one-way");
+		expect(fromSub.content).toContain('path: "agent://7/Scout"');
 		expect(fromSub.content).not.toContain('path: "peer://');
 		expect(fromSub.details.from).toBe("subagent Scout — child (pid 7)");
 	});

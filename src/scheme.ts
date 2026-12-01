@@ -131,7 +131,7 @@ async function deliver(
 			const replies =
 				from.kind === "main"
 					? "A reply arrives as an incoming peer message and wakes you; do not `wait` for it."
-					: `You are a subagent without a peer:// address: the recipient can reply through agent://${from.pid}/${from.agentId} only when both omp processes have task.crossInstance on; otherwise no reply reaches you.`;
+					: `You are a subagent without a peer:// address: the recipient can reply through agent://${from.pid}/${from.agentId} only when both omp processes are interactive and have task.crossInstance on; otherwise no reply reaches you.`;
 			return result(`Delivered to peer://${target.address}. ${state} ${replies}`);
 		}
 		case "error":
@@ -153,10 +153,10 @@ export const peerScheme: ProtocolHandler = {
 
 	promptDoc(host: SchemeHost): string {
 		const replyPath = host.subagent
-			? "; you have no peer address, so a reply reaches you only through agent://<pid>/<your id> when both omp processes have task.crossInstance on"
+			? "; you have no peer address, so a reply reaches you only through agent://<pid>/<your id> when both omp processes are interactive and have task.crossInstance on"
 			: "";
 		const meshAlias = host.crossInstanceAgents
-			? " A peer whose omp has task.crossInstance on is also agent://<pid>, in any folder; prefer that there."
+			? " A peer at a bare peer://<pid> address whose omp is interactive and has task.crossInstance on is also agent://<pid>, in any folder; prefer that there."
 			: "";
 		return `peer://: main sessions of your user's other omp processes, any folder. \`read peer://\` lists their addresses; \`write peer://<address>\` messages one (wakes it when idle${replyPath}); \`write peer://<address>?ask\` asks a side question it answers from its own context without adding to its conversation, and the write result is the answer.${meshAlias}`;
 	},

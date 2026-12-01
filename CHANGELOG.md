@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- `peer://` guidance follows omp 19.3+ cross-instance messaging: the `peer://` line no longer limits `agent://<pid>` to peers in the same folder, an incoming message from a main session names the sender's `agent://<pid>` beside its `peer://` reply path, and messages, receipts and the `peer://` line of subagents say a reply reaches a subagent through `agent://<pid>/<agentId>` when both omp processes have `task.crossInstance` on, instead of calling it one-way
+- `peer://` guidance follows omp 19.3+ cross-instance messaging: the `peer://` line no longer limits `agent://<pid>` to peers in the same folder and offers it for a bare `peer://<pid>` peer whose omp is interactive with `task.crossInstance` on; an incoming message from a main session names the sender's `agent://<pid>` beside its `peer://` reply path, or says `agent://<pid>` does not address a sender whose process hosts several main sessions; and messages, receipts and the `peer://` line of subagents say a reply reaches a subagent through `agent://<pid>/<agentId>` when both omp processes are interactive and have `task.crossInstance` on, instead of calling it one-way
 
 ## [1.0.1] - 2026-11-24
 

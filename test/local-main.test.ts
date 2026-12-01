@@ -117,11 +117,15 @@ describe("deliver keeps the full message in content and its folded form in detai
 		expect(sent.details.message).toBe(message.replace(/\s+/g, " ").trim());
 	});
 
-	test("a main sender gets a peer:// reply instruction, a subagent sender a one-way notice", () => {
-		const fromMain = deliver("hi", { ...FROM, address: "7/sender" });
-		expect(fromMain.content).toContain('path: "peer://7/sender"');
+	test("a lone main sender gets its agent://<pid>, one of several does not, a subagent sender only its agent://<pid>/<id>", () => {
+		const lone = deliver("hi");
+		expect(lone.content).toContain('path: "peer://7"');
+		expect(lone.content).toContain("`agent://7` reaches it only when both omp processes are interactive");
+		const shared = deliver("hi", { ...FROM, address: "7/sender" });
+		expect(shared.content).toContain('path: "peer://7/sender"');
+		expect(shared.content).toContain("`agent://7` does not address it");
 		const fromSub = deliver("hi", { kind: "sub", agentId: "Scout", pid: 7, sessionId: "child", cwd: "/work" });
-		expect(fromSub.content).toContain("one-way");
+		expect(fromSub.content).toContain('path: "agent://7/Scout"');
 		expect(fromSub.content).not.toContain('path: "peer://');
 		expect(fromSub.details.from).toBe("subagent Scout — child (pid 7)");
 	});

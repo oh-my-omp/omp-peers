@@ -47,10 +47,10 @@ export default async function ompPeers(pi: ExtensionAPI): Promise<void> {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
-		if (ctx.agent.kind !== "main") return;
+		if (ctx.agent.kind !== "main" || (ctx.mode !== "tui" && ctx.mode !== "rpc")) return;
 		registered = ctx.agent.id;
 		await node.add(
-			localMain(pi, ctx, () => inflightCalls(streaming)),
+			localMain(ctx, () => inflightCalls(streaming)),
 			warn,
 		);
 	});

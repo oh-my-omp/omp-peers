@@ -3,8 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type IpcConnection, IpcServer, ipcEndpoint } from "@oh-my-pi/pi-natives";
-import { errorText } from "./errors.ts";
-import { MAX_FRAME_BYTES, parseRequest, type Request, type Response, type Sender, type SessionInfo } from "./protocol.ts";
+import { MAX_FRAME_BYTES, parseRequest, type Response, type Sender } from "./protocol.ts";
 
 export function peersDir(): string {
 	if (process.platform === "win32") return path.join(realpathSync.native(os.tmpdir()), "omp-peers");
@@ -32,38 +31,18 @@ async function claimPrivateParent(dir: string): Promise<void> {
 	}
 }
 
-export type AskOutcome =
-	| { kind: "answer"; text: string; truncated: boolean }
-	| { kind: "busy" }
-	| { kind: "unsupported" }
-	| { kind: "failed"; message: string };
-
 export interface LocalMain {
 	readonly agentId: string;
 	sessionId(): string;
-	title(): string | undefined;
-	cwd(): string;
-	idle(): boolean;
-	ask(question: string, from: Sender, signal: AbortSignal): Promise<AskOutcome>;
-	deliver(message: string, from: Sender): "idle" | "busy";
+	ask(question: string, from: Sender, signal: AbortSignal): Promise<Response>;
 	stop(): void;
 }
 
 export type Warn = (message: string, error: unknown) => void;
 
-/** Messages one source process may deliver here per {@link WAKE_WINDOW_MS}, the host agent mesh's own bound. */
-export const WAKE_BUDGET = 20;
-export const WAKE_WINDOW_MS = 10 * 60_000;
-
-/** `<pid>` while the process has one main session, `<pid>/<sessionId>` once several share it. */
-export function peerAddress(pid: number, sessionId: string, mainCount: number): string {
-	return mainCount > 1 ? `${pid}/${sessionId}` : String(pid);
-}
-
 export class PeerNode {
 	readonly #dir: string;
 	readonly #mains = new Map<string, LocalMain>();
-	readonly #wakes = new Map<number, number[]>();
 	#server: IpcServer | undefined;
 	#reconciling: Promise<void> = Promise.resolve();
 	#warn: Warn = () => {};
@@ -85,14 +64,6 @@ export class PeerNode {
 		main.stop();
 		this.#mains.delete(agentId);
 		return this.#schedule();
-	}
-
-	/** The registered main session with this session id, so a local sender can name its own address and title. */
-	main(sessionId: string): { address: string; title: string | undefined } | undefined {
-		for (const main of this.#mains.values()) {
-			if (main.sessionId() === sessionId) return { address: peerAddress(process.pid, sessionId, this.#mains.size), title: main.title() };
-		}
-		return undefined;
 	}
 
 	#schedule(): Promise<void> {
@@ -141,79 +112,12 @@ export class PeerNode {
 	async #respond(line: string, closed: AbortSignal): Promise<Response> {
 		const parsed = parseRequest(line);
 		if (parsed.kind === "invalid") return { kind: "error", code: parsed.code, message: parsed.message };
-		try {
-			return await this.#serve(parsed.value, closed);
-		} catch (error) {
-			this.#warn("omp-peers request failed", error);
-			return { kind: "error", code: parsed.value.kind === "irc" ? "delivery_failed" : "ask_failed", message: errorText(error) };
+		const { to, question, from } = parsed.value;
+		for (const main of this.#mains.values()) {
+			if (main.sessionId() === to) return main.ask(question, from, closed);
 		}
+		return { kind: "error", code: "target_not_found", message: "the native peer no longer hosts that main session" };
 	}
-
-	async #serve(request: Request, closed: AbortSignal): Promise<Response> {
-		switch (request.kind) {
-			case "list":
-				return { kind: "sessions", pid: process.pid, sessions: [...this.#mains.values()].map(sessionInfo) };
-			case "ask": {
-				const main = this.#target(request.to);
-				if (main === undefined) return notFound(request.to);
-				const outcome = await main.ask(request.question, request.from, closed);
-				switch (outcome.kind) {
-					case "answer":
-						return { kind: "answer", text: outcome.text, truncated: outcome.truncated };
-					case "busy":
-						return { kind: "error", code: "ask_busy", message: "this session is already answering another side question" };
-					case "unsupported":
-						return { kind: "error", code: "ask_unsupported", message: "this omp provides no side turns (runEphemeralTurn)" };
-					case "failed":
-						return { kind: "error", code: "ask_failed", message: outcome.message };
-				}
-				return assertNever(outcome);
-			}
-			case "irc": {
-				const main = this.#target(request.to);
-				if (main === undefined) return notFound(request.to);
-				if (!this.#spendWake(request.from.pid)) {
-					return {
-						kind: "error",
-						code: "budget_exceeded",
-						message: `pid ${process.pid} accepts at most ${WAKE_BUDGET} messages per ${WAKE_WINDOW_MS / 60_000} minutes from one omp process; pid ${request.from.pid} reached it`,
-					};
-				}
-				return { kind: "accepted", recipient: main.deliver(request.message, request.from) };
-			}
-		}
-		return assertNever(request);
-	}
-
-	/** Count one delivered message from `pid`: two models messaging each other stop at the budget instead of waking each other forever. */
-	#spendWake(pid: number): boolean {
-		const now = Date.now();
-		const recent = (this.#wakes.get(pid) ?? []).filter((at) => now - at < WAKE_WINDOW_MS);
-		if (recent.length >= WAKE_BUDGET) {
-			this.#wakes.set(pid, recent);
-			return false;
-		}
-		recent.push(now);
-		this.#wakes.set(pid, recent);
-		return true;
-	}
-
-	#target(sessionId: string): LocalMain | undefined {
-		for (const main of this.#mains.values()) if (main.sessionId() === sessionId) return main;
-		return undefined;
-	}
-}
-
-function sessionInfo(main: LocalMain): SessionInfo {
-	return { sessionId: main.sessionId(), title: main.title(), cwd: main.cwd(), idle: main.idle() };
-}
-
-function notFound(sessionId: string): Response {
-	return { kind: "error", code: "target_not_found", message: `no main session ${sessionId} in pid ${process.pid}` };
-}
-
-function assertNever(value: never): never {
-	throw new Error(`unhandled variant: ${JSON.stringify(value)}`);
 }
 
 declare global {

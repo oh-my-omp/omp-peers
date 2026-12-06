@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Only `write peer://<pid>?ask` remains. Use native `agent://peers` or `agent://peers?all` to find peers and `write agent://<pid>` to message one. Side questions require both peers to run the updated plugin; session-ID paths, independent discovery and message delivery are removed.
+
 ## [1.0.2] - 2026-12-02
 
 ### Fixed

@@ -1,15 +1,11 @@
 import { z } from "@oh-my-pi/omptype/zod";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MAX_TEXT_BYTES = 64 * 1024;
 export const MAX_ANSWER_BYTES = 32 * 1024;
 export const MAX_FRAME_BYTES = 1024 * 1024;
 
 const utf8 = new TextEncoder();
-
-export function utf8Bytes(text: string): number {
-	return utf8.encode(text).byteLength;
-}
 
 const utf8Decode = new TextDecoder();
 
@@ -29,79 +25,27 @@ export function truncateUtf8(text: string, maxBytes: number): { text: string; tr
 const boundedText = z
 	.string()
 	.min(1)
-	.refine((text) => utf8Bytes(text) <= MAX_TEXT_BYTES, { message: `longer than ${MAX_TEXT_BYTES} UTF-8 bytes` });
+	.refine((text) => Buffer.byteLength(text) <= MAX_TEXT_BYTES, { message: `longer than ${MAX_TEXT_BYTES} UTF-8 bytes` });
 
-const wireSenderSchema = z.object({
-	pid: z.number().int().positive(),
-	sessionId: z.string().min(1),
-	title: z.string().optional(),
-	cwd: z.string(),
-	address: z.string().min(1).optional(),
-	subagent: z.string().min(1).optional(),
+const senderSchema = z.object({ pid: z.number().int().positive(), agentId: z.string().min(1), cwd: z.string() });
+export type Sender = z.infer<typeof senderSchema>;
+
+const requestSchema = z.object({
+	v: z.literal(PROTOCOL_VERSION),
+	kind: z.literal("ask"),
+	to: z.string().min(1),
+	from: senderSchema,
+	question: boundedText.refine((text) => text.trim() !== "", { message: "empty question" }),
 });
-type WireSender = z.infer<typeof wireSenderSchema>;
-const senderSchema = wireSenderSchema.transform(({ subagent, address, ...origin }): Sender => {
-	if (subagent !== undefined) return { kind: "sub", agentId: subagent, ...origin };
-	return { kind: "main", address: address ?? String(origin.pid), ...origin };
-});
-
-interface Origin {
-	pid: number;
-	sessionId: string;
-	title?: string;
-	cwd: string;
-}
-export type Sender = ({ kind: "main"; address: string } & Origin) | ({ kind: "sub"; agentId: string } & Origin);
-
-export function senderWire(sender: Sender): WireSender {
-	switch (sender.kind) {
-		case "main": {
-			const { kind: _kind, ...origin } = sender;
-			return origin;
-		}
-		case "sub": {
-			const { kind: _kind, agentId, ...origin } = sender;
-			return { ...origin, subagent: agentId };
-		}
-	}
-}
-
-const requestSchema = z.union([
-	z.object({ v: z.literal(PROTOCOL_VERSION), kind: z.literal("list") }),
-	z.object({ v: z.literal(PROTOCOL_VERSION), kind: z.literal("ask"), to: z.string().min(1), from: senderSchema, question: boundedText }),
-	z.object({ v: z.literal(PROTOCOL_VERSION), kind: z.literal("irc"), to: z.string().min(1), from: senderSchema, message: boundedText }),
-]);
 export type Request = z.infer<typeof requestSchema>;
-export type WireRequest =
-	| Extract<Request, { kind: "list" }>
-	| (Omit<Extract<Request, { kind: "ask" }>, "from"> & { from: WireSender })
-	| (Omit<Extract<Request, { kind: "irc" }>, "from"> & { from: WireSender });
-
-const sessionSchema = z.object({
-	sessionId: z.string(),
-	title: z.string().optional(),
-	cwd: z.string(),
-	idle: z.boolean(),
-});
-export type SessionInfo = z.infer<typeof sessionSchema>;
-
-export const ERROR_CODES = [
-	"bad_request",
-	"unsupported_version",
-	"target_not_found",
-	"ask_busy",
-	"ask_unsupported",
-	"ask_failed",
-	"delivery_failed",
-	"budget_exceeded",
-] as const;
-export type ErrorCode = (typeof ERROR_CODES)[number];
 
 const responseSchema = z.union([
-	z.object({ kind: z.literal("sessions"), pid: z.number().int(), sessions: z.array(sessionSchema) }),
 	z.object({ kind: z.literal("answer"), text: z.string(), truncated: z.boolean() }),
-	z.object({ kind: z.literal("accepted"), recipient: z.enum(["idle", "busy"]) }),
-	z.object({ kind: z.literal("error"), code: z.enum(ERROR_CODES), message: z.string() }),
+	z.object({
+		kind: z.literal("error"),
+		code: z.enum(["bad_request", "unsupported_version", "target_not_found", "ask_busy", "ask_unsupported", "ask_failed"]),
+		message: z.string(),
+	}),
 ]);
 export type Response = z.infer<typeof responseSchema>;
 

@@ -1,9 +1,11 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { findScopedSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { escapeHarnessTags } from "@oh-my-pi/pi-coding-agent/session/harness-tags";
+import { cfgTaskCrossInstance } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { errorText } from "./errors.ts";
-import type { AskOutcome, LocalMain } from "./node.ts";
-import { MAX_ANSWER_BYTES, type Sender, truncateUtf8 } from "./protocol.ts";
+import type { LocalMain } from "./node.ts";
+import { MAX_ANSWER_BYTES, type Response, type Sender, truncateUtf8 } from "./protocol.ts";
 
 /** The usage-journal name of the side turns that answer peer questions. */
 export const ASK_PURPOSE = "omp-peers-ask";
@@ -26,21 +28,9 @@ export function inflightCalls(message: AgentMessage | undefined): InflightCall[]
 	return calls;
 }
 
-function describeSender(from: Sender): string {
-	const title = from.title === undefined ? "" : ` "${from.title}"`;
-	switch (from.kind) {
-		case "main":
-			return `peer://${from.address}${title}, cwd ${from.cwd}`;
-		case "sub":
-			return `subagent ${from.agentId} of omp pid ${from.pid} (session ${from.sessionId}${title}, cwd ${from.cwd})`;
-	}
-}
-
 function askPrompt(question: string, from: Sender, inflight: readonly InflightCall[]): string {
 	return [
-		from.kind === "sub"
-			? `Side question from an omp subagent in another process (${describeSender(from)}):`
-			: `Side question from another omp main session (${describeSender(from)}):`,
+		`Side question from ${escapeHarnessTags(from.agentId)} in omp pid ${from.pid} (cwd ${escapeHarnessTags(from.cwd)}):`,
 		"",
 		escapeHarnessTags(question),
 		"",
@@ -54,93 +44,41 @@ function askPrompt(question: string, from: Sender, inflight: readonly InflightCa
 					"",
 				]),
 		"Answer it from your current context. This is a /btw-style side turn: the answer goes back to the asker only, it is not added to your conversation, and you cannot call tools here.",
-		...(from.kind === "sub" ? ["The asker is a subagent and has no peer:// address: this answer is the only way back to it."] : []),
 	].join("\n");
 }
 
-function ircContent(message: string, from: Sender): string {
-	return [
-		"<irc>",
-		from.kind === "sub"
-			? `Incoming peer message from an omp subagent in another process (${describeSender(from)}):`
-			: `Incoming peer message from another omp main session (${describeSender(from)}):`,
-		"",
-		escapeHarnessTags(message),
-		"",
-		from.kind === "sub"
-			? `It came through omp-peers. A subagent has no peer:// address: when both omp processes are interactive and have task.crossInstance on, \`write\` (\`path: "agent://${from.pid}/${from.agentId}"\`) reaches it; otherwise nothing you write reaches it.`
-			: `It came through omp-peers; \`wait\` cannot reach the sender, and ${meshRoute(from)} If a response is expected, reply via \`write\` (\`path: "peer://${from.address}"\`, \`content: "…"\`); may finish current step first. No one replies on your behalf, and the sender's reply wakes you when it arrives.`,
-		"</irc>",
-	].join("\n");
-}
-
-function meshRoute(from: Sender & { kind: "main" }): string {
-	return from.address === String(from.pid)
-		? `\`agent://${from.pid}\` reaches it only when both omp processes are interactive and have task.crossInstance on.`
-		: `\`agent://${from.pid}\` does not address it, because its omp process hosts several main sessions.`;
-}
-
-function senderLabel(from: Sender): string {
-	const name = from.title ?? from.sessionId;
-	return from.kind === "sub" ? `subagent ${from.agentId} — ${name} (pid ${from.pid})` : `peer://${from.address} — ${name}`;
-}
-
-export function localMain(pi: ExtensionAPI, ctx: ExtensionContext, inflight: () => readonly InflightCall[]): LocalMain {
+export function localMain(ctx: ExtensionContext, inflight: () => readonly InflightCall[]): LocalMain {
+	const settings = findScopedSettings();
 	let answering: AbortController | undefined;
 
-	async function ask(question: string, from: Sender, closed: AbortSignal): Promise<AskOutcome> {
-		if (ctx.runEphemeralTurn === undefined) return { kind: "unsupported" };
-		if (answering !== undefined) return { kind: "busy" };
+	async function ask(question: string, from: Sender, closed: AbortSignal): Promise<Response> {
+		if (answering) return { kind: "error", code: "ask_busy", message: "this session is already answering a side question" };
 		const controller = new AbortController();
 		answering = controller;
-		const onClosed = (): void => controller.abort();
-		closed.addEventListener("abort", onClosed, { once: true });
 		try {
+			if (!ctx.runEphemeralTurn || !settings || !cfgTaskCrossInstance.get(settings)) {
+				return { kind: "error", code: "ask_unsupported", message: "side questions are unavailable between these peers" };
+			}
 			const result = await ctx.runEphemeralTurn({
 				promptText: askPrompt(question, from, inflight()),
-				signal: controller.signal,
+				signal: AbortSignal.any([closed, controller.signal]),
+				tools: false,
 				replyMaxBytes: Infinity,
 				purpose: ASK_PURPOSE,
 			});
 			const answer = truncateUtf8(result.replyText, MAX_ANSWER_BYTES);
 			return { kind: "answer", text: answer.text, truncated: answer.truncated };
 		} catch (error) {
-			return { kind: "failed", message: errorText(error) };
+			return { kind: "error", code: "ask_failed", message: errorText(error) };
 		} finally {
-			closed.removeEventListener("abort", onClosed);
-			if (answering === controller) answering = undefined;
+			answering = undefined;
 		}
-	}
-
-	function deliver(message: string, from: Sender): "idle" | "busy" {
-		const recipient = ctx.isIdle() ? "idle" : "busy";
-		pi.sendMessage(
-			{
-				customType: "irc:incoming",
-				content: ircContent(message, from),
-				display: true,
-				// `message` is that text folded onto one line and
-				// left whole: the host redacts secrets on the full text before it previews the entry, and a
-				// cut made here would leave a fragment no later pass can recognize.
-				details: {
-					id: crypto.randomUUID(),
-					from: senderLabel(from),
-					message: message.replace(/\s+/g, " ").trim(),
-				},
-			},
-			{ deliverAs: "aside", triggerTurn: true },
-		);
-		return recipient;
 	}
 
 	return {
 		agentId: ctx.agent.id,
 		sessionId: () => ctx.sessionManager.getSessionId(),
-		title: () => ctx.sessionManager.getSessionName(),
-		cwd: () => ctx.sessionManager.getCwd(),
-		idle: () => ctx.isIdle(),
 		ask,
-		deliver,
 		stop: () => answering?.abort(),
 	};
 }

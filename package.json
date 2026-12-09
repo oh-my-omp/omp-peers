@@ -29,7 +29,9 @@
 		}
 	},
 	"scripts": {
-		"check": "biome check . && tsc --noEmit",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"check": "bun run lint && bun run typecheck",
 		"format": "biome check --write .",
 		"test": "bun test"
 	},
@@ -45,6 +47,7 @@
 		"@oh-my-pi/pi-agent-core": "latest",
 		"@oh-my-pi/pi-coding-agent": "latest",
 		"@oh-my-pi/pi-natives": "latest",
+		"@oh-my-pi/pi-utils": "latest",
 		"@types/bun": "latest",
 		"typescript": "latest"
 	}

@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { findScopedSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import type { EphemeralTurnOptions, EphemeralTurnResult } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
 import { escapeHarnessTags } from "@oh-my-pi/pi-coding-agent/session/harness-tags";
 import { cfgTaskCrossInstance } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { errorText } from "./errors.ts";
@@ -47,7 +48,13 @@ function askPrompt(question: string, from: Sender, inflight: readonly InflightCa
 	].join("\n");
 }
 
-export function localMain(ctx: ExtensionContext, inflight: () => readonly InflightCall[]): LocalMain {
+export type MainContext = {
+	readonly agent: Pick<ExtensionContext["agent"], "id">;
+	readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId">;
+	readonly runEphemeralTurn?: (options: EphemeralTurnOptions) => Promise<Pick<EphemeralTurnResult, "replyText">>;
+};
+
+export function localMain(ctx: MainContext, inflight: () => readonly InflightCall[]): LocalMain {
 	const settings = findScopedSettings();
 	let answering: AbortController | undefined;
 

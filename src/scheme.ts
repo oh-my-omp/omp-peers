@@ -1,5 +1,10 @@
 import { z } from "@oh-my-pi/omptype/zod";
-import { InternalUrlRouter, type InternalWriteResult, type ProtocolHandler } from "@oh-my-pi/pi-coding-agent/internal-urls";
+import {
+	InternalUrlRouter,
+	type InternalWriteResult,
+	type ProtocolHandler,
+	type WriteContext,
+} from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { cfgTaskCrossInstance, cfgTaskPeerMessaging } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { ASK_TIMEOUT_MS, exchange } from "./client.ts";
 import { peersDir } from "./node.ts";
@@ -13,7 +18,22 @@ const result = (text: string, isError = false): InternalWriteResult => ({
 	...(isError ? { isError } : {}),
 });
 
-export const peerScheme: ProtocolHandler = {
+export type PeerSession = NonNullable<WriteContext["session"]>;
+
+export type PeerSchemeOptions = {
+	readonly dir: string;
+	readonly timeoutMs: number;
+	readonly roster: (session: PeerSession) => Promise<string>;
+};
+
+export type PeerScheme = ProtocolHandler & Required<Pick<ProtocolHandler, "write" | "promptDoc" | "promptReference">>;
+
+async function nativeRoster(session: PeerSession): Promise<string> {
+	const resource = await InternalUrlRouter.instance().resolve("agent://peers?all&json", { session });
+	return resource.content.toString();
+}
+
+export const createPeerScheme = ({ dir, timeoutMs, roster: readRoster }: PeerSchemeOptions): PeerScheme => ({
 	scheme: "peer",
 	spec: {
 		backing: "virtual",
@@ -27,7 +47,7 @@ export const peerScheme: ProtocolHandler = {
 		}
 	},
 	promptReference() {
-		return `peer://<pid>?ask is write-only. Both peers need omp-peers enabled. One question per target at a time; cancellation or the ${ASK_TIMEOUT_MS / 60_000}-minute timeout aborts the side turn. Questions: ${MAX_TEXT_BYTES / 1024} KiB; answers are cut at ${MAX_ANSWER_BYTES / 1024} KiB.`;
+		return `peer://<pid>?ask is write-only. Both peers need omp-peers enabled. One question per target at a time; cancellation or the ${timeoutMs / 60_000}-minute timeout aborts the side turn. Questions: ${MAX_TEXT_BYTES / 1024} KiB; answers are cut at ${MAX_ANSWER_BYTES / 1024} KiB.`;
 	},
 	async resolve() {
 		throw new Error(usage);
@@ -46,17 +66,10 @@ export const peerScheme: ProtocolHandler = {
 		if (subagent && !cfgTaskPeerMessaging.get(session.settings)) {
 			return result("Native peer access is unavailable in this session.", true);
 		}
-		const resource = await InternalUrlRouter.instance().resolve("agent://peers?all&json", { session });
-		const to = roster.parse(JSON.parse(resource.content.toString())).find((peer) => peer.pid === pid)?.sessionId;
+		const to = roster.parse(JSON.parse(await readRoster(session))).find((peer) => peer.pid === pid)?.sessionId;
 		if (!to) return result(`No addressable native main session at agent://${pid}. Read agent://peers?all.`, true);
 		const from = { pid: process.pid, agentId: session.getAgentId?.() ?? "Main", cwd: session.cwd };
-		const received = await exchange(
-			peersDir(),
-			pid,
-			{ v: PROTOCOL_VERSION, kind: "ask", to, from, question },
-			ASK_TIMEOUT_MS,
-			context?.signal,
-		);
+		const received = await exchange(dir, pid, { v: PROTOCOL_VERSION, kind: "ask", to, from, question }, timeoutMs, context?.signal);
 		switch (received.kind) {
 			case "response": {
 				const reply = received.response;
@@ -76,4 +89,6 @@ export const peerScheme: ProtocolHandler = {
 				return result(`Invalid side question response: ${received.message}`, true);
 		}
 	},
-};
+});
+
+export const peerScheme = createPeerScheme({ dir: peersDir(), timeoutMs: ASK_TIMEOUT_MS, roster: nativeRoster });

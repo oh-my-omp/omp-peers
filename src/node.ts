@@ -42,13 +42,15 @@ export type Warn = (message: string, error: unknown) => void;
 
 export class PeerNode {
 	readonly #dir: string;
+	readonly #pid: number;
 	readonly #mains = new Map<string, LocalMain>();
 	#server: IpcServer | undefined;
 	#reconciling: Promise<void> = Promise.resolve();
 	#warn: Warn = () => {};
 
-	constructor(dir: string) {
+	constructor(dir: string, pid = process.pid) {
 		this.#dir = dir;
+		this.#pid = pid;
 	}
 
 	add(main: LocalMain, warn: Warn): Promise<void> {
@@ -76,7 +78,7 @@ export class PeerNode {
 			if (this.#mains.size > 0 && this.#server === undefined) {
 				if (process.platform !== "win32") await claimPrivateParent(this.#dir);
 				const server = await IpcServer.listen(
-					endpointFor(this.#dir, process.pid),
+					endpointFor(this.#dir, this.#pid),
 					{ framing: "lines", maxFrameBytes: MAX_FRAME_BYTES },
 					(connection) => this.#accept(connection),
 				);

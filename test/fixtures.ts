@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { parseInternalUrl, type WriteContext } from "@oh-my-pi/pi-coding-agent/internal-urls";
-import type { EphemeralTurnOptions } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
+import type { EphemeralTurnOptions, EphemeralTurnResult } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
 import type { MainContext } from "../src/local-main.ts";
 import type { PeerScheme, PeerSession } from "../src/scheme.ts";
 
@@ -46,9 +46,10 @@ export class SideTurns {
 		this.#script = next;
 	}
 
-	readonly run = async (options: EphemeralTurnOptions): Promise<{ replyText: string }> => {
+	readonly run = async (options: EphemeralTurnOptions): Promise<EphemeralTurnResult> => {
 		this.calls.push(options);
-		return { replyText: await this.#script(options) };
+		const replyText = await this.#script(options);
+		return { replyText, assistantMessage: { ...assistant([{ type: "text", text: replyText }]), stopReason: "stop" } };
 	};
 }
 

@@ -6,11 +6,11 @@ import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/s
 import { IpcServer } from "@oh-my-pi/pi-natives";
 import { exchange } from "../src/client.ts";
 import { errorText } from "../src/errors.ts";
-import { localMain } from "../src/local-main.ts";
+import { localMain, type MainContext } from "../src/local-main.ts";
 import { endpointFor, type LocalMain, PeerNode, type Warn } from "../src/node.ts";
 import { MAX_ANSWER_BYTES, MAX_FRAME_BYTES, PROTOCOL_VERSION, parseRequest, type Response } from "../src/protocol.ts";
-import { createPeerScheme } from "../src/scheme.ts";
-import { askerSession, askPeer, heldTurn, mainContext, privatePeersDir, type Reply, SideTurns, within } from "./fixtures.ts";
+import { createPeerScheme, type PeerSchemeOptions, type PeerSession } from "../src/scheme.ts";
+import { askerSession, askPeer, heldTurn, privatePeersDir, type Reply, SideTurns, within } from "./fixtures.ts";
 
 const TARGET = 3_000_003;
 const SESSION = "target-session";
@@ -62,6 +62,101 @@ const unguardedServe =
 		return () => server.close();
 	};
 
+type StandIn<T> = { readonly stand: T; readonly drift: readonly string[]; readonly backstop: string };
+
+type Ports<Host> = { readonly [Port in keyof Host]-?: StandIn<(turns: SideTurns) => NonNullable<Host[Port]>> };
+
+type TraceBoundaries = {
+	readonly scheme: Ports<PeerSchemeOptions>;
+	readonly main: Ports<MainContext>;
+	readonly inflight: StandIn<Parameters<typeof localMain>[1]>;
+	readonly asker: StandIn<(settings: Settings) => PeerSession>;
+	readonly settings: StandIn<() => Settings>;
+};
+
+const TRACE_BOUNDARIES = {
+	scheme: {
+		dir: {
+			stand: () => privatePeersDir("trace"),
+			drift: [
+				"the directory peersDir() picks in a real omp, /tmp/omp-<uid>/peers on POSIX and omp-peers under the real os.tmpdir() on Windows, which every omp process of the user must resolve alike to see each other's endpoints",
+			],
+			backstop:
+				"no test calls peersDir(); two real omp processes asking each other with write peer://<pid>?ask (omp-maintenance e2e) before a release",
+		},
+		timeoutMs: {
+			stand: () => 5_000,
+			drift: [
+				"a real side turn running for minutes against the five-minute ASK_TIMEOUT_MS: scripted turns answer at once or are held until the asker leaves, and the timeout case waits 200 ms",
+			],
+			backstop:
+				"test/scheme.test.ts reads the five-minute timeout through peerScheme's prompt reference; real side-turn latency shows only in a real omp session (omp-maintenance e2e)",
+		},
+		roster: {
+			stand: () => async () => JSON.stringify([{ pid: TARGET, sessionId: SESSION }]),
+			drift: [
+				"the JSON agent://peers?all&json returns: the pid and sessionId fields the scheme parses, a null sessionId for a process hosting several main sessions, and which processes it lists",
+				"how InternalUrlRouter resolves that URL with the asker's session, including the cross-instance gate it applies on its own",
+			],
+			backstop:
+				"test/host-internals.test.ts probes InternalUrlRouter.instance().resolve; no test reads a real roster, so two real omp processes (omp-maintenance e2e) before a release",
+		},
+	},
+	main: {
+		agent: {
+			stand: () => ({ id: "Main" }),
+			drift: [
+				"the agent id the host gives each main session, which PeerNode keys its sessions by: two main sessions of one process sharing an id would replace each other",
+			],
+			backstop:
+				"test/host-internals.test.ts checks with tsc that ExtensionContext['agent'] still carries kind and id; test/index.test.ts drives session_start and session_shutdown through the host loader",
+		},
+		sessionManager: {
+			stand: () => ({ getSessionId: () => SESSION }),
+			drift: [
+				"that getSessionId() returns the sessionId agent://peers lists for the same process: the trace gives both one constant, so a host that lists another id, or changes it on /new, resume or a branch switch before the roster follows, ends every question in target_not_found without the trace noticing",
+			],
+			backstop:
+				"test/node.test.ts refuses a session the roster does not advertise; the two ids agreeing shows only with two real omp processes and a /new between questions (omp-maintenance e2e)",
+		},
+		runEphemeralTurn: {
+			stand: (turns) => turns.run,
+			drift: [
+				"how AgentSession runs the side turn: whether tools: false withholds every tool, which conversation snapshot it answers from, and whether it runs while the main turn streams",
+				"how a real turn ends when its signal aborts and which errors it throws; the held turn here rejects the moment the signal fires",
+				"real model replies, their latency, size and content; replies here are scripted text",
+			],
+			backstop:
+				"test/host-internals.test.ts checks with tsc that runEphemeralTurn still takes the options the plugin sends and returns replyText; a real side question in a real omp session (omp-maintenance e2e) before a release",
+		},
+	},
+	inflight: {
+		stand: () => [],
+		drift: [
+			"the message_update events of a streaming assistant message, whose unfinished tool calls the side-turn prompt lists; no call is ever in flight here",
+		],
+		backstop:
+			"test/index.test.ts emits message_update and message_end through the host loader and reads the side-turn prompt; test/local-main.test.ts covers the prompt lines",
+	},
+	asker: {
+		stand: askerSession,
+		drift: [
+			"the session the real write tool hands peer://: which of enableIrc, taskDepth, tanFork, advisor and getAgentId it sets for a main session, a subagent, a /tan fork and an advisor",
+			"what the write tool does before the handler runs: the verbatim payload, the 64 KiB maxBytes and the read tier the scheme declares",
+		],
+		backstop:
+			"test/host-internals.test.ts checks with tsc that the write session still carries the fields the scheme reads; test/scheme.test.ts covers each refusal by session field",
+	},
+	settings: {
+		stand: () => Settings.isolated(),
+		drift: [
+			"the user's own task.crossInstance and task.peerMessaging and the scope findScopedSettings picks for a session: both sides run on the host defaults",
+		],
+		backstop:
+			"test/host-internals.test.ts probes findScopedSettings and both settings; test/local-main.test.ts and test/scheme.test.ts turn them off",
+	},
+} satisfies TraceBoundaries;
+
 const closers: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
@@ -69,18 +164,19 @@ afterEach(async () => {
 });
 
 async function peer(options: { timeoutMs?: number; tamper?: Tamper; serve?: Serve; dir?: string; warn?: Warn } = {}): Promise<Peer> {
-	const dir = options.dir ?? privatePeersDir("trace");
+	const { scheme, main, inflight, asker, settings } = TRACE_BOUNDARIES;
 	const turns = new SideTurns();
-	const fresh = (): LocalMain =>
-		withActiveSettings(Settings.isolated(), () => localMain(mainContext("Main", SESSION, turns.run), () => []));
-	const main = options.tamper ? options.tamper(fresh(), fresh) : fresh();
-	closers.push(await (options.serve ?? nodeServe)(dir, main, options.warn ?? failOnWarn));
-	const scheme = createPeerScheme({
-		dir,
-		timeoutMs: options.timeoutMs ?? 5_000,
-		roster: async () => JSON.stringify([{ pid: TARGET, sessionId: SESSION }]),
-	});
-	return { dir, turns, ask: (question, signal) => askPeer(scheme, URL, question, { session: askerSession(), signal }) };
+	const dir = options.dir ?? scheme.dir.stand();
+	const context: MainContext = {
+		agent: main.agent.stand(),
+		sessionManager: main.sessionManager.stand(),
+		runEphemeralTurn: main.runEphemeralTurn.stand(turns),
+	};
+	const fresh = (): LocalMain => withActiveSettings(settings.stand(), () => localMain(context, inflight.stand));
+	const target = options.tamper ? options.tamper(fresh(), fresh) : fresh();
+	closers.push(await (options.serve ?? nodeServe)(dir, target, options.warn ?? failOnWarn));
+	const handler = createPeerScheme({ dir, timeoutMs: options.timeoutMs ?? scheme.timeoutMs.stand(), roster: scheme.roster.stand() });
+	return { dir, turns, ask: (question, signal) => askPeer(handler, URL, question, { session: asker.stand(settings.stand()), signal }) };
 }
 
 async function singleFlight(target: Peer): Promise<string[]> {

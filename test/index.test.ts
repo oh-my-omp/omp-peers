@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import type { Extension } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { getPluginSettings } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader";
 import { InternalUrlRouter } from "@oh-my-pi/pi-coding-agent/internal-urls";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { logger } from "@oh-my-pi/pi-utils";
 import { createOmpPeers } from "../index.ts";
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { exchange } from "../src/client.ts";
 import { PeerNode } from "../src/node.ts";
 import { PROTOCOL_VERSION, type Request } from "../src/protocol.ts";
@@ -43,17 +46,17 @@ function load(peers: PeerNode, readSettings: typeof getPluginSettings = async ()
 	return loadExtensionFromFactory(createOmpPeers(peers, readSettings), process.cwd(), new EventBus(), new ExtensionRuntime(), "omp-peers");
 }
 
-async function emit(extension: Extension, event: string, payload: object, ctx?: object): Promise<void> {
+async function emit(extension: Extension, event: string, payload: object, ctx?: ExtensionContext): Promise<void> {
 	for (const handler of extension.handlers.get(event) ?? []) await withActiveSettings(Settings.isolated(), () => handler(payload, ctx));
 }
 
-function session(kind: "main" | "sub", mode: string, turns: SideTurns): object {
-	return {
+function session(kind: ExtensionContext["agent"]["kind"], mode: ExtensionContext["mode"], turns: SideTurns): ExtensionContext {
+	return stubExtensionContext({
 		agent: { kind, id: "Main", name: kind, depth: 0 },
 		mode,
-		sessionManager: { getSessionId: () => SESSION },
+		sessionManager: SessionManager.inMemory(undefined, undefined, { sessionId: SESSION }),
 		runEphemeralTurn: turns.run,
-	};
+	});
 }
 
 const warnings = (): Array<Pick<logger.LogEvent, "message" | "context">> =>
@@ -118,7 +121,7 @@ describe("session hooks", () => {
 			expect({ kind, mode, reached: (await exchange(dir, PID, request, 2_000)).kind }).toEqual({ kind, mode, reached: "unreachable" });
 			await emit(extension, "session_shutdown", { type: "session_shutdown" });
 		}
-		for (const mode of ["rpc", "tui"]) {
+		for (const mode of ["rpc", "tui"] as const) {
 			const extension = await load(node);
 			await emit(extension, "session_start", { type: "session_start" }, session("main", mode, turns));
 			expect({ mode, reached: await exchange(dir, PID, request, 2_000) }).toEqual({

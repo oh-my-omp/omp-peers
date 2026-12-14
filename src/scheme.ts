@@ -39,7 +39,7 @@ export const createPeerScheme = ({ dir, timeoutMs, roster: readRoster }: PeerSch
 		backing: "virtual",
 		selectors: "none",
 		immutable: true,
-		write: { via: "handler", payload: "verbatim", scope: "coordination", tier: () => "read", maxBytes: MAX_TEXT_BYTES },
+		write: { via: "handler", payload: "verbatim", scope: "coordination", tier: () => "read" },
 	},
 	promptDoc(host) {
 		if (host.crossInstanceAgents && host.agentMessaging !== false) {

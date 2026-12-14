@@ -17,7 +17,6 @@ const HOST: SchemeHost = {
 	ruleCount: 0,
 	securityEnabled: false,
 	settingsApproval: false,
-	outReplies: false,
 	subagent: false,
 };
 

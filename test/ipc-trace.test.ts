@@ -142,7 +142,7 @@ const TRACE_BOUNDARIES = {
 		stand: askerSession,
 		drift: [
 			"the session the real write tool hands peer://: which of enableIrc, taskDepth, tanFork, advisor and getAgentId it sets for a main session, a subagent, a /tan fork and an advisor",
-			"what the write tool does before the handler runs: the verbatim payload, the 64 KiB maxBytes and the read tier the scheme declares",
+			"what the write tool does before the handler runs: the verbatim payload and the read tier the scheme declares",
 		],
 		backstop:
 			"test/host-internals.test.ts checks with tsc that the write session still carries the fields the scheme reads; test/scheme.test.ts covers each refusal by session field",

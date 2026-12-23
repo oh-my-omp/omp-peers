@@ -49,7 +49,8 @@ export class SideTurns {
 	readonly run = async (options: EphemeralTurnOptions): Promise<EphemeralTurnResult> => {
 		this.calls.push(options);
 		const replyText = await this.#script(options);
-		return { replyText, assistantMessage: { ...assistant([{ type: "text", text: replyText }]), stopReason: "stop" } };
+		const assistantMessage: Assistant = { ...assistant([{ type: "text", text: replyText }]), stopReason: "stop" };
+		return { replyText, assistantMessage, messages: [assistantMessage] };
 	};
 }
 

@@ -1,6 +1,6 @@
 {
 	"name": "omp-peers",
-	"version": "2.0.0",
+	"version": "2.0.1",
 	"description": "Ask an omp peer a side question with write peer://<pid>?ask without adding a message to its conversation",
 	"type": "module",
 	"repository": {
